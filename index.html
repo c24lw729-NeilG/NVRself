@@ -2,8 +2,8 @@
 <html lang="zh-Hant" class="dark">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>簡易手機相機 VR 場景產生器</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>簡易手機相機 VR 場景產生器（iOS 陀螺儀強化版）</title>
     <!-- 引入 Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- 引入 Google Fonts: Noto Sans TC 與 Inter -->
@@ -11,39 +11,47 @@
     <!-- 引入 Three.js (r128) -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <style>
-        body {
+        /* 全域防止誤滑、選取與 iOS 雙擊縮放 */
+        * {
+            -webkit-tap-highlight-color: transparent;
+            box-sizing: border-box;
+        }
+        html, body {
             font-family: 'Inter', 'Noto Sans TC', sans-serif;
             background-color: #09090b;
             color: #f4f4f5;
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
             overflow: hidden;
-            touch-action: none;
+            touch-action: manipulation;
+            overscroll-behavior: none;
             user-select: none;
             -webkit-user-select: none;
         }
-        /* 快門按鈕波紋效果 */
-        .shutter-btn {
-            transition: transform 0.1s ease, background-color 0.2s ease;
+        /* 毛玻璃質感 */
+        .glass {
+            background: rgba(15, 23, 42, 0.72);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            border: 1px solid rgba(255, 255, 255, 0.14);
         }
-        .shutter-btn:active {
-            transform: scale(0.92);
+        .glass-strong {
+            background: rgba(9, 9, 11, 0.86);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.16);
         }
-        /* 模擬畫面背景網格 */
-        .demo-grid-bg {
-            background-color: #18181b;
-            background-image: 
-                linear-gradient(rgba(56, 189, 248, 0.15) 1px, transparent 1px),
-                linear-gradient(90deg, rgba(56, 189, 248, 0.15) 1px, transparent 1px);
-            background-size: 32px 32px;
-        }
-        /* 拍照閃光特效 */
+        /* 拍照白閃特效 */
         @keyframes cameraFlash {
-            0% { opacity: 0.9; }
+            0% { opacity: 0.92; }
             100% { opacity: 0; }
         }
         .flash-active {
-            animation: cameraFlash 0.3s ease-out forwards;
+            animation: cameraFlash 0.35s ease-out forwards;
         }
-        /* 自訂滑桿樣式 */
+        /* 自訂滑桿 */
         input[type="range"] {
             -webkit-appearance: none;
             appearance: none;
@@ -54,467 +62,796 @@
         input[type="range"]::-webkit-slider-thumb {
             -webkit-appearance: none;
             appearance: none;
-            width: 18px;
-            height: 18px;
+            width: 22px;
+            height: 22px;
             border-radius: 50%;
             background: #38bdf8;
             cursor: pointer;
-            box-shadow: 0 0 8px rgba(56, 189, 248, 0.6);
+            box-shadow: 0 0 10px rgba(56, 189, 248, 0.8);
+            border: 2px solid #ffffff;
+        }
+        /* 縮圖列隱藏卷軸但保留滑動 */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+        /* 快門按壓效果 */
+        .shutter-btn:active {
+            transform: scale(0.92);
         }
     </style>
 </head>
-<body class="w-screen h-screen relative bg-zinc-950 text-zinc-100">
+<body class="relative w-screen h-screen bg-zinc-950 text-zinc-100 overflow-hidden">
 
     <!-- 全局提示訊息 Toast -->
-    <div id="toast-container" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 pointer-events-none w-[90%] max-w-sm items-center"></div>
+    <div id="toast-container" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 pointer-events-none w-[92%] max-w-sm items-center"></div>
 
-    <!-- 拍照閃光遮罩 -->
-    <div id="flash-overlay" class="fixed inset-0 bg-white opacity-0 pointer-events-none z-40"></div>
+    <!-- 拍照白閃遮罩 -->
+    <div id="flash-overlay" class="fixed inset-0 bg-white opacity-0 pointer-events-none z-50"></div>
 
-    <!-- ========================================== -->
-    <!-- 模式一：拍攝模式 (Capture Mode)             -->
-    <!-- ========================================== -->
-    <div id="capture-mode" class="fixed inset-0 flex flex-col justify-between z-10">
-        <!-- 相機即時畫面 / 模擬背景層 -->
-        <div class="absolute inset-0 bg-zinc-900 overflow-hidden -z-10">
-            <video id="camera-video" class="w-full h-full object-cover hidden" autoplay playsinline muted></video>
-            <!-- 電腦模擬模式即時預覽畫布 -->
-            <canvas id="sim-preview-canvas" class="w-full h-full block"></canvas>
-        </div>
+    <!-- ============================================================ -->
+    <!-- 1. 首頁入口 (Landing / Permission Screen)                     -->
+    <!-- ============================================================ -->
+    <div id="landing-screen" class="fixed inset-0 z-40 flex flex-col items-center justify-center p-5 bg-gradient-to-b from-slate-950 via-zinc-950 to-sky-950/60">
+        <!-- 背景裝飾光暈 -->
+        <div class="absolute top-1/4 left-1/2 -translate-x-1/2 w-72 h-72 rounded-full bg-sky-500/15 blur-3xl pointer-events-none"></div>
 
-        <!-- 頂部控制列 -->
-        <header class="w-full p-4 flex items-center justify-between bg-gradient-to-b from-black/80 via-black/40 to-transparent">
-            <div class="flex flex-col">
-                <h1 class="text-sm sm:text-base font-bold tracking-wide text-white flex items-center gap-2">
-                    <span class="w-2.5 h-2.5 rounded-full bg-sky-400 animate-pulse"></span>
-                    簡易手機相機 VR 場景產生器
-                </h1>
-                <span id="status-badge" class="text-xs text-zinc-300 mt-0.5">等待啟動相機或模擬模式</span>
+        <div class="glass-strong w-full max-w-md rounded-3xl p-6 sm:p-7 shadow-2xl flex flex-col items-center text-center relative z-10">
+            <div class="w-16 h-16 rounded-2xl bg-gradient-to-tr from-sky-500 to-cyan-300 flex items-center justify-center shadow-lg shadow-sky-500/30 mb-4">
+                <svg class="w-9 h-9 text-slate-950" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 21a9 9 0 100-18 9 9 0 000 18z"></path>
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M3.6 9h16.8M3.6 15h16.8M11.5 3a17 17 0 000 18M12.5 3a17 17 0 010 18"></path>
+                </svg>
             </div>
 
-            <div class="flex items-center gap-2">
-                <button id="toggle-sim-btn" class="px-3 py-1.5 rounded-full text-xs font-medium bg-zinc-800/90 hover:bg-zinc-700 border border-zinc-600/60 text-zinc-100 backdrop-blur-md transition">
-                    電腦模擬模式
+            <span class="px-3 py-1 rounded-full text-[11px] font-semibold tracking-wider bg-sky-500/15 text-sky-300 border border-sky-400/30 mb-2">
+                iOS 陀螺儀強化版
+            </span>
+            <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-white">
+                簡易手機相機 VR 場景產生器
+            </h1>
+            <p class="text-xs sm:text-sm text-zinc-400 mt-2 leading-relaxed">
+                在原地轉一圈拍攝 8 個方位（每 45° 一張），自動鎖定 0° 起點並對準自動拍照，立即生成可自由環顧的 3D 球體全景！
+            </p>
+
+            <div class="w-full mt-6 flex flex-col gap-3">
+                <!-- 極重要：點擊事件第一時間同步呼叫 iOS DeviceOrientationEvent.requestPermission() -->
+                <button id="btn-start-real" class="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-sky-500 to-cyan-400 hover:from-sky-400 hover:to-cyan-300 active:scale-[0.98] text-slate-950 font-bold text-sm sm:text-base shadow-lg shadow-sky-500/25 flex items-center justify-center gap-2 transition">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"></path>
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                    </svg>
+                    <span>開啟相機與陀螺儀</span>
                 </button>
-                <button id="clear-btn" class="px-3 py-1.5 rounded-full text-xs font-medium bg-rose-500/20 hover:bg-rose-500/40 border border-rose-500/40 text-rose-200 backdrop-blur-md transition">
-                    清除重拍
+
+                <button id="btn-start-sim" class="w-full py-3.5 px-4 rounded-2xl bg-zinc-800/90 hover:bg-zinc-700 active:scale-[0.98] text-zinc-100 font-semibold text-sm border border-zinc-600/60 flex items-center justify-center gap-2 transition">
+                    <svg class="w-5 h-5 text-sky-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"></path>
+                    </svg>
+                    <span>直接進入電腦模擬模式</span>
+                </button>
+            </div>
+
+            <div class="mt-5 text-[11px] text-zinc-500 flex items-center gap-1.5">
+                <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path>
+                </svg>
+                <span>手機實拍需透過 HTTPS 網址與 Safari / Chrome 開啟</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- ============================================================ -->
+    <!-- 2. 拍攝模式 (Capture Mode)                                    -->
+    <!-- ============================================================ -->
+    <div id="capture-mode" class="fixed inset-0 z-10 hidden flex-col justify-between">
+        <!-- 相機即時影像 / 模擬風景背景層 -->
+        <div class="absolute inset-0 bg-zinc-950 -z-10 overflow-hidden">
+            <video id="camera-video" class="w-full h-full object-cover hidden" autoplay playsinline muted></video>
+            <canvas id="sim-canvas" class="w-full h-full block"></canvas>
+        </div>
+
+        <!-- 頂部：感測器診斷徽章 + 控制按鈕 -->
+        <header class="w-full p-3 sm:p-4 flex items-start justify-between gap-2 bg-gradient-to-b from-black/80 via-black/40 to-transparent">
+            <!-- 左上角固定：感測器診斷徽章 -->
+            <div class="glass rounded-2xl px-3 py-2 flex flex-col gap-1 min-w-[168px] shadow-lg">
+                <div class="flex items-center gap-2">
+                    <span id="diag-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0"></span>
+                    <span id="diag-status" class="text-[11px] font-bold text-white leading-none">等待感測器訊號</span>
+                </div>
+                <div class="flex items-center gap-2 text-[10px] font-mono text-zinc-300 leading-none pt-0.5">
+                    <span>α <b id="diag-alpha" class="text-sky-300">--.-</b></span>
+                    <span>β <b id="diag-beta" class="text-emerald-300">--.-</b></span>
+                    <span>γ <b id="diag-gamma" class="text-amber-300">--.-</b></span>
+                </div>
+            </div>
+
+            <!-- 右上角工具按鈕 -->
+            <div class="flex items-center gap-2">
+                <button id="btn-zero-reset" class="glass hover:bg-sky-500/30 active:scale-95 px-3 py-2 rounded-xl text-[11px] font-semibold text-sky-200 transition whitespace-nowrap">
+                    重設 0° 起點
+                </button>
+                <button id="btn-home-back" class="glass hover:bg-zinc-700/80 active:scale-95 p-2 rounded-xl text-zinc-200 transition" title="返回首頁">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path>
+                    </svg>
                 </button>
             </div>
         </header>
 
-        <!-- 中央準星與 HUD 資訊 -->
+        <!-- 中央：動態對準環 (Target Ring) + 8 方位進度環 -->
         <div class="relative flex-1 flex flex-col items-center justify-center pointer-events-none">
-            <!-- 中心準星 -->
-            <div class="relative w-24 h-24 flex items-center justify-center">
-                <div class="absolute inset-0 border border-sky-400/50 rounded-full"></div>
-                <div class="w-8 h-[1px] bg-sky-400"></div>
-                <div class="h-8 w-[1px] bg-sky-400 absolute"></div>
-                <div class="w-2 h-2 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8]"></div>
+            <!-- 提示文字：引導轉動方向 -->
+            <div id="guide-pill" class="mb-4 px-4 py-1.5 rounded-full glass text-xs font-semibold text-sky-200 shadow-lg flex items-center gap-2">
+                <span id="guide-arrow" class="text-base leading-none">↻</span>
+                <span id="guide-text">請對準 0° 自動拍照</span>
             </div>
 
-            <!-- 方位角與仰角即時數值 -->
-            <div class="mt-4 px-4 py-1.5 rounded-full bg-black/60 border border-white/15 backdrop-blur-md flex items-center gap-4 text-xs sm:text-sm font-mono">
-                <div class="flex items-center gap-1.5">
-                    <span class="text-zinc-400">方位角</span>
-                    <span id="hud-yaw" class="text-sky-300 font-bold w-11 text-right">0°</span>
-                </div>
-                <div class="w-[1px] h-3 bg-white/20"></div>
-                <div class="flex items-center gap-1.5">
-                    <span class="text-zinc-400">仰角</span>
-                    <span id="hud-pitch" class="text-emerald-300 font-bold w-11 text-right">0°</span>
-                </div>
-            </div>
+            <!-- 動態對準環容器 -->
+            <div class="relative w-36 h-36 flex items-center justify-center">
+                <!-- SVG 蓄力進度環 -->
+                <svg class="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 120 120">
+                    <!-- 底軌 -->
+                    <circle cx="60" cy="60" r="52" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="5" />
+                    <!-- 動態蓄力進度 -->
+                    <circle id="hold-progress-ring" cx="60" cy="60" r="52" fill="none" stroke="#38bdf8" stroke-width="6"
+                        stroke-linecap="round" stroke-dasharray="326.7" stroke-dashoffset="326.7" />
+                </svg>
 
-            <!-- 8 方位進度環 (0°, 45°, 90°, 135°, 180°, 225°, 270°, 315°) -->
-            <div class="mt-5 px-3 py-2 rounded-2xl bg-black/55 border border-white/10 backdrop-blur-md flex flex-col items-center gap-2">
-                <div class="text-[11px] text-zinc-300">
-                    環景進度：<span id="shot-count" class="text-white font-bold">0</span> 張已拍攝
-                </div>
-                <div id="compass-dots" class="flex items-center gap-2">
-                    <!-- JS 動態產生 8 個圓點 -->
+                <!-- 中心準星 -->
+                <div class="relative flex flex-col items-center justify-center">
+                    <div class="w-8 h-[1.5px] bg-white/80"></div>
+                    <div class="h-8 w-[1.5px] bg-white/80 absolute"></div>
+                    <div id="target-dot" class="w-2.5 h-2.5 rounded-full bg-sky-400 shadow-[0_0_10px_#38bdf8] absolute transition-colors duration-200"></div>
                 </div>
             </div>
 
-            <!-- 權限啟用引導卡片 (尚未開啟相機與非模擬模式時顯示) -->
-            <div id="permission-card" class="pointer-events-auto mt-6 mx-4 p-5 rounded-3xl bg-zinc-900/90 border border-zinc-700/80 backdrop-blur-xl shadow-2xl max-w-xs text-center flex flex-col gap-3">
-                <div class="w-12 h-12 mx-auto rounded-2xl bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sky-400">
-                    <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"></path>
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"></path>
-                    </svg>
-                </div>
-                <h2 class="text-base font-bold text-white">啟用相機與陀螺儀</h2>
-                <p class="text-xs text-zinc-400 leading-relaxed">
-                    授權後置鏡頭與方向感測器，即可在原地轉圈拍照並即時貼合至 VR 球面。若在電腦上，請點擊下方「使用模擬模式」。
-                </p>
-                <button id="start-sensors-btn" class="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-zinc-950 font-bold text-sm shadow-lg shadow-sky-500/25 transition">
-                    啟動相機與感測器
-                </button>
-                <button id="use-sim-card-btn" class="w-full py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-medium text-xs border border-zinc-700 transition">
-                    直接進入電腦模擬模式
-                </button>
+            <!-- 相對方位角顯示 -->
+            <div class="mt-4 px-4 py-1.5 rounded-full glass flex items-center gap-3 text-xs font-mono shadow-lg">
+                <span class="text-zinc-400">相對角度</span>
+                <b id="hud-rel-yaw" class="text-white text-sm w-12 text-right">0.0°</b>
+                <span class="text-zinc-600">|</span>
+                <span class="text-zinc-400">下一目標</span>
+                <b id="hud-next-target" class="text-sky-300 text-sm w-10 text-right">0°</b>
+            </div>
+
+            <!-- 8 方位進度點 -->
+            <div id="compass-dots" class="mt-4 px-3.5 py-2 rounded-2xl glass flex items-center gap-2.5 shadow-lg">
+                <!-- JS 動態產生 8 個點 (0° ~ 315°) -->
             </div>
         </div>
 
-        <!-- 底部操作區 -->
-        <footer class="w-full p-4 pb-6 bg-gradient-to-t from-black/90 via-black/60 to-transparent flex flex-col gap-3">
-            <!-- 電腦模擬模式專屬滑桿 -->
-            <div id="sim-controls" class="hidden w-full max-w-md mx-auto p-3 rounded-2xl bg-zinc-900/85 border border-white/15 backdrop-blur-md flex flex-col gap-2.5">
-                <div class="flex items-center justify-between text-[11px] text-sky-300 font-medium">
-                    <span>模擬控制：拖曳滑桿調整拍攝角度</span>
-                    <button id="sim-next-angle-btn" class="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/40 text-sky-200 border border-sky-400/30 transition">
-                        跳至下一方位 (+45°)
-                    </button>
+        <!-- 底部：模擬控制滑桿 + 縮圖列 + 操作按鈕 -->
+        <footer class="w-full p-3 pb-5 sm:p-4 bg-gradient-to-t from-black/95 via-black/75 to-transparent flex flex-col gap-3">
+            <!-- 電腦模擬模式專屬滑桿 (可左右滑動或使用鍵盤方向鍵) -->
+            <div id="sim-controls" class="hidden w-full max-w-md mx-auto glass rounded-2xl px-4 py-2.5 flex flex-col gap-1.5">
+                <div class="flex items-center justify-between text-[11px] text-sky-300">
+                    <span>模擬旋轉：拖曳滑桿或按鍵盤 ← / → 鍵</span>
+                    <span id="sim-angle-val" class="font-mono font-bold">0°</span>
                 </div>
-                <div class="flex items-center gap-3">
-                    <span class="text-xs text-zinc-300 w-12">方位角</span>
-                    <input id="sim-yaw-slider" type="range" min="0" max="360" value="0" class="flex-1">
-                    <span id="sim-yaw-label" class="text-xs font-mono text-zinc-300 w-9 text-right">0°</span>
-                </div>
-                <div class="flex items-center gap-3">
-                    <span class="text-xs text-zinc-300 w-12">仰角</span>
-                    <input id="sim-pitch-slider" type="range" min="-65" max="65" value="0" class="flex-1">
-                    <span id="sim-pitch-label" class="text-xs font-mono text-zinc-300 w-9 text-right">0°</span>
-                </div>
+                <input id="sim-yaw-slider" type="range" min="0" max="359" value="0" class="w-full">
             </div>
 
-            <!-- 主要按鈕列 -->
-            <div class="w-full max-w-md mx-auto flex items-center justify-between px-4">
-                <!-- 左側：縮圖預覽數量 -->
-                <div class="w-16 flex flex-col items-start">
-                    <div id="last-thumb" class="w-12 h-12 rounded-xl bg-zinc-800/80 border border-white/20 overflow-hidden flex items-center justify-center text-[10px] text-zinc-500">
-                        無照片
-                    </div>
-                </div>
+            <!-- 8 方位縮圖列 -->
+            <div class="w-full max-w-lg mx-auto flex items-center gap-2 overflow-x-auto no-scrollbar px-1" id="thumb-strip">
+                <!-- JS 動態產生 8 個縮圖格位 -->
+            </div>
 
-                <!-- 中央：快門拍照貼上按鈕 -->
-                <button id="capture-btn" class="shutter-btn w-20 h-20 rounded-full p-1.5 border-4 border-white bg-transparent flex items-center justify-center shadow-[0_0_25px_rgba(0,0,0,0.6)]">
-                    <div class="w-full h-full rounded-full bg-white hover:bg-sky-100 flex items-center justify-center">
-                        <span class="text-[11px] font-bold text-zinc-900">拍照貼上</span>
+            <!-- 主要操作列：重拍 | 手動拍照 | 進入 3D VR 預覽 -->
+            <div class="w-full max-w-md mx-auto flex items-center justify-between gap-2 px-2">
+                <button id="btn-clear-shots" class="glass hover:bg-rose-500/30 active:scale-95 px-3.5 py-2.5 rounded-2xl text-xs font-semibold text-rose-200 flex flex-col items-center gap-0.5 min-w-[74px] transition">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                    </svg>
+                    <span>清除重拍</span>
+                </button>
+
+                <!-- 手動拍照備用按鈕 -->
+                <button id="btn-manual-capture" class="shutter-btn w-[74px] h-[74px] rounded-full p-1.5 border-[3px] border-white bg-white/10 flex items-center justify-center shadow-[0_0_20px_rgba(56,189,248,0.45)] transition">
+                    <div class="w-full h-full rounded-full bg-white flex items-center justify-center">
+                        <span class="text-[11px] font-bold text-zinc-950 leading-tight text-center">手動<br>拍照</span>
                     </div>
                 </button>
 
-                <!-- 右側：進入 VR 預覽模式 -->
-                <button id="enter-vr-btn" class="px-4 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs sm:text-sm shadow-lg shadow-emerald-500/25 flex flex-col items-center gap-0.5 transition">
-                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <!-- 進入 3D VR 預覽 -->
+                <button id="btn-enter-vr" class="px-3.5 py-2.5 rounded-2xl text-xs font-bold flex flex-col items-center gap-0.5 min-w-[96px] transition bg-zinc-800/90 text-zinc-300 border border-white/15 hover:bg-emerald-500/80 hover:text-slate-950">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9"></path>
                     </svg>
-                    <span>進入 VR</span>
+                    <span id="vr-btn-label">進入 3D VR</span>
                 </button>
             </div>
         </footer>
     </div>
 
-    <!-- ========================================== -->
-    <!-- 模式二：VR 預覽模式 (VR Preview Mode)       -->
-    <!-- ========================================== -->
-    <div id="vr-mode" class="fixed inset-0 hidden z-20 bg-zinc-950">
-        <!-- Three.js 渲染容器 -->
+    <!-- ============================================================ -->
+    <!-- 3. Three.js 3D 球體 VR 預覽模式                               -->
+    <!-- ============================================================ -->
+    <div id="vr-mode" class="fixed inset-0 z-30 hidden bg-zinc-950">
+        <!-- Three.js 畫布容器 -->
         <div id="three-container" class="w-full h-full cursor-grab active:cursor-grabbing"></div>
 
         <!-- 頂部浮動工具列 -->
-        <header class="fixed top-0 left-0 right-0 p-4 flex items-center justify-between bg-gradient-to-b from-black/80 to-transparent pointer-events-none">
-            <button id="back-to-capture-btn" class="pointer-events-auto px-4 py-2 rounded-full bg-zinc-900/90 hover:bg-zinc-800 border border-white/20 text-white text-xs sm:text-sm font-medium backdrop-blur-md flex items-center gap-2 transition">
+        <header class="fixed top-0 left-0 right-0 p-3 sm:p-4 flex flex-wrap items-center justify-between gap-2 bg-gradient-to-b from-black/80 to-transparent pointer-events-none">
+            <button id="btn-back-capture" class="pointer-events-auto glass hover:bg-zinc-800 active:scale-95 px-3.5 py-2 rounded-full text-xs sm:text-sm font-semibold text-white flex items-center gap-1.5 transition">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"></path>
                 </svg>
-                繼續拍攝 / 補拍
+                <span>返回重新拍攝</span>
             </button>
 
-            <button id="toggle-gyro-look-btn" class="pointer-events-auto px-4 py-2 rounded-full bg-zinc-900/90 hover:bg-zinc-800 border border-white/20 text-zinc-200 text-xs sm:text-sm font-medium backdrop-blur-md flex items-center gap-2 transition">
-                <span id="gyro-dot" class="w-2 h-2 rounded-full bg-zinc-500"></span>
-                陀螺儀連動
-            </button>
+            <div class="flex items-center gap-2 pointer-events-auto">
+                <button id="btn-toggle-vr-control" class="glass hover:bg-sky-500/30 active:scale-95 px-3.5 py-2 rounded-full text-xs font-semibold text-sky-200 flex items-center gap-1.5 transition">
+                    <span id="vr-ctrl-dot" class="w-2 h-2 rounded-full bg-zinc-400"></span>
+                    <span id="vr-ctrl-text">手指 / 滑鼠拖曳</span>
+                </button>
+                <button id="btn-export-pano" class="bg-emerald-500 hover:bg-emerald-400 active:scale-95 px-3.5 py-2 rounded-full text-xs font-bold text-slate-950 flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 transition">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
+                    </svg>
+                    <span>匯出全景圖 PNG</span>
+                </button>
+            </div>
         </header>
 
-        <!-- 底部提示 -->
-        <div class="fixed bottom-5 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-black/65 border border-white/15 backdrop-blur-md text-xs text-zinc-300 pointer-events-none whitespace-nowrap">
-            拖曳畫面環顧四周 · 已貼上 <span id="vr-patch-count" class="text-sky-400 font-bold">0</span> 張照片
+        <!-- 底部提示膠囊 -->
+        <div class="fixed bottom-5 left-1/2 -translate-x-1/2 glass px-4 py-2 rounded-full text-xs text-zinc-200 pointer-events-none whitespace-nowrap shadow-xl">
+            已貼上 <b id="vr-shot-count" class="text-sky-400">0</b> / 8 張 · 拖曳或轉動手機環顧 360° 空間
         </div>
     </div>
 
     <script>
         /**
-         * 全域應用程式狀態管理
+         * 全域狀態管理
          */
-        const AppState = {
-            mode: 'capture',              // 'capture' | 'vr'
-            isSimMode: false,             // 是否處於電腦模擬模式
-            cameraReady: false,           // 相機是否已成功啟動
-            gyroReady: false,             // 陀螺儀是否已成功啟動
-            gyroLookEnabled: false,       // VR 預覽模式下是否啟用陀螺儀連動視角
-            yaw: 0,                       // 當前方位角 (0 - 360)
-            pitch: 0,                     // 當前仰角 (-90 - 90)
-            capturedPatches: [],          // 儲存已拍攝的照片貼片 { id, yaw, pitch, dataUrl, color }
-            compassTargets: [0, 45, 90, 135, 180, 225, 270, 315], // 8 個引導方位角
-            capturedAnglesSet: new Set()  // 已命中的方位角索引
+        const TARGET_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315];
+        const RING_CIRCUMFERENCE = 2 * Math.PI * 52; // 326.7
+
+        const State = {
+            mode: 'landing',              // 'landing' | 'capture' | 'vr'
+            isSimMode: false,             // 是否為電腦模擬模式
+            cameraReady: false,           // 相機串流狀態
+            gyroPermission: 'unknown',    // 'unknown' | 'granted' | 'denied' | 'unsupported'
+            hasGyroSignal: false,         // 是否收到過至少一筆有效陀螺儀數值
+            rawAlpha: 0,                  // 原始 alpha 或 webkitCompassHeading
+            rawBeta: 0,
+            rawGamma: 0,
+            zeroOffset: null,             // 自動鎖定的起始 0° 基準
+            relativeYaw: 0,               // 當前相對方位角 (0 - 359.9)
+            shots: new Array(8).fill(null), // 儲存 8 個方位的照片 dataUrl
+            holdTargetIdx: null,          // 正在蓄力對準的目標索引
+            holdStartTime: 0,             // 開始蓄力時間戳 (ms)
+            holdDuration: 400,            // 對準維持 0.4 秒自動拍照
+            lastAutoShotTime: 0,          // 冷卻防止連拍
+            vrUseGyro: false              // VR 模式是否使用陀螺儀轉頭
         };
 
-        // DOM 元素參照
+        // DOM 快取
         const DOM = {
             toastContainer: document.getElementById('toast-container'),
             flashOverlay: document.getElementById('flash-overlay'),
+            landingScreen: document.getElementById('landing-screen'),
             captureMode: document.getElementById('capture-mode'),
             vrMode: document.getElementById('vr-mode'),
+            btnStartReal: document.getElementById('btn-start-real'),
+            btnStartSim: document.getElementById('btn-start-sim'),
             video: document.getElementById('camera-video'),
-            simPreviewCanvas: document.getElementById('sim-preview-canvas'),
-            statusBadge: document.getElementById('status-badge'),
-            permissionCard: document.getElementById('permission-card'),
-            startSensorsBtn: document.getElementById('start-sensors-btn'),
-            useSimCardBtn: document.getElementById('use-sim-card-btn'),
-            toggleSimBtn: document.getElementById('toggle-sim-btn'),
-            clearBtn: document.getElementById('clear-btn'),
-            captureBtn: document.getElementById('capture-btn'),
-            enterVrBtn: document.getElementById('enter-vr-btn'),
-            backToCaptureBtn: document.getElementById('back-to-capture-btn'),
-            toggleGyroLookBtn: document.getElementById('toggle-gyro-look-btn'),
-            gyroDot: document.getElementById('gyro-dot'),
-            hudYaw: document.getElementById('hud-yaw'),
-            hudPitch: document.getElementById('hud-pitch'),
-            shotCount: document.getElementById('shot-count'),
-            vrPatchCount: document.getElementById('vr-patch-count'),
+            simCanvas: document.getElementById('sim-canvas'),
+            diagDot: document.getElementById('diag-dot'),
+            diagStatus: document.getElementById('diag-status'),
+            diagAlpha: document.getElementById('diag-alpha'),
+            diagBeta: document.getElementById('diag-beta'),
+            diagGamma: document.getElementById('diag-gamma'),
+            btnZeroReset: document.getElementById('btn-zero-reset'),
+            btnHomeBack: document.getElementById('btn-home-back'),
+            guideArrow: document.getElementById('guide-arrow'),
+            guideText: document.getElementById('guide-text'),
+            holdRing: document.getElementById('hold-progress-ring'),
+            targetDot: document.getElementById('target-dot'),
+            hudRelYaw: document.getElementById('hud-rel-yaw'),
+            hudNextTarget: document.getElementById('hud-next-target'),
             compassDots: document.getElementById('compass-dots'),
             simControls: document.getElementById('sim-controls'),
             simYawSlider: document.getElementById('sim-yaw-slider'),
-            simPitchSlider: document.getElementById('sim-pitch-slider'),
-            simYawLabel: document.getElementById('sim-yaw-label'),
-            simPitchLabel: document.getElementById('sim-pitch-label'),
-            simNextAngleBtn: document.getElementById('sim-next-angle-btn'),
-            lastThumb: document.getElementById('last-thumb'),
-            threeContainer: document.getElementById('three-container')
+            simAngleVal: document.getElementById('sim-angle-val'),
+            thumbStrip: document.getElementById('thumb-strip'),
+            btnClearShots: document.getElementById('btn-clear-shots'),
+            btnManualCapture: document.getElementById('btn-manual-capture'),
+            btnEnterVr: document.getElementById('btn-enter-vr'),
+            vrBtnLabel: document.getElementById('vr-btn-label'),
+            threeContainer: document.getElementById('three-container'),
+            btnBackCapture: document.getElementById('btn-back-capture'),
+            btnToggleVrControl: document.getElementById('btn-toggle-vr-control'),
+            vrCtrlDot: document.getElementById('vr-ctrl-dot'),
+            vrCtrlText: document.getElementById('vr-ctrl-text'),
+            btnExportPano: document.getElementById('btn-export-pano'),
+            vrShotCount: document.getElementById('vr-shot-count')
         };
 
         /**
-         * 顯示友善的浮動提示訊息 (Toast)
+         * 角度工具：正規化至 0 ~ 360
          */
-        function showToast(message, type = 'info') {
-            const toast = document.createElement('div');
-            const colorClasses = {
-                info: 'bg-zinc-900/90 border-sky-400/50 text-sky-100',
-                success: 'bg-emerald-950/90 border-emerald-400/50 text-emerald-100',
-                warn: 'bg-amber-950/90 border-amber-400/50 text-amber-100',
-                error: 'bg-rose-950/90 border-rose-400/50 text-rose-100'
+        function normalizeAngle(deg) {
+            return ((deg % 360) + 360) % 360;
+        }
+
+        /**
+         * 角度工具：計算兩角度最短有號差值 (-180 ~ +180)
+         */
+        function shortestAngleDiff(current, target) {
+            let diff = (target - current + 540) % 360 - 180;
+            return diff;
+        }
+
+        /**
+         * 顯示提示訊息 Toast
+         */
+        function showToast(msg, type = 'info') {
+            const el = document.createElement('div');
+            const styles = {
+                info: 'bg-zinc-900/95 border-sky-400/50 text-sky-100',
+                success: 'bg-emerald-950/95 border-emerald-400/50 text-emerald-100',
+                warn: 'bg-amber-950/95 border-amber-400/50 text-amber-100',
+                error: 'bg-rose-950/95 border-rose-400/50 text-rose-100'
             };
-            toast.className = `px-4 py-2.5 rounded-2xl border text-xs font-medium backdrop-blur-md shadow-xl transition-all duration-300 opacity-0 -translate-y-2 ${colorClasses[type] || colorClasses.info}`;
-            toast.textContent = message;
-            DOM.toastContainer.appendChild(toast);
-
-            requestAnimationFrame(() => {
-                toast.classList.remove('opacity-0', '-translate-y-2');
-            });
-
+            el.className = `px-4 py-2.5 rounded-2xl border text-xs font-medium shadow-2xl backdrop-blur-md transition-all duration-300 opacity-0 -translate-y-2 ${styles[type] || styles.info}`;
+            el.textContent = msg;
+            DOM.toastContainer.appendChild(el);
+            requestAnimationFrame(() => el.classList.remove('opacity-0', '-translate-y-2'));
             setTimeout(() => {
-                toast.classList.add('opacity-0', '-translate-y-2');
-                setTimeout(() => toast.remove(), 300);
+                el.classList.add('opacity-0', '-translate-y-2');
+                setTimeout(() => el.remove(), 300);
             }, 2800);
         }
 
         /**
-         * 初始化 8 方位進度圓點 UI
+         * 音效與震動回饋 (使用 Web Audio API 產生清脆快門聲，無外部音檔依賴)
          */
-        function renderCompassDots() {
-            DOM.compassDots.innerHTML = '';
-            AppState.compassTargets.forEach((angle, idx) => {
-                const isCaptured = AppState.capturedAnglesSet.has(idx);
-                const dot = document.createElement('div');
-                dot.className = 'flex flex-col items-center gap-1';
-                dot.innerHTML = `
-                    <div class="w-3.5 h-3.5 rounded-full border transition-all duration-300 ${
-                        isCaptured 
-                        ? 'bg-emerald-400 border-emerald-200 shadow-[0_0_8px_#34d399]' 
-                        : 'bg-zinc-800 border-zinc-500'
-                    }"></div>
-                    <span class="text-[9px] font-mono ${isCaptured ? 'text-emerald-300' : 'text-zinc-500'}">${angle}°</span>
-                `;
-                DOM.compassDots.appendChild(dot);
-            });
-        }
+        function playShutterFeedback() {
+            // 白閃動畫
+            DOM.flashOverlay.classList.remove('flash-active');
+            void DOM.flashOverlay.offsetWidth;
+            DOM.flashOverlay.classList.add('flash-active');
 
-        /**
-         * 更新 HUD 角度顯示
-         */
-        function updateHUD() {
-            const displayYaw = Math.round(((AppState.yaw % 360) + 360) % 360);
-            const displayPitch = Math.round(AppState.pitch);
-            DOM.hudYaw.textContent = `${displayYaw}°`;
-            DOM.hudPitch.textContent = `${displayPitch}°`;
-
-            if (AppState.isSimMode) {
-                drawSimPreviewCanvas();
+            // 震動回饋
+            if (navigator.vibrate) {
+                try { navigator.vibrate(45); } catch (e) {}
             }
-        }
 
-        /**
-         * 繪製電腦模擬模式的彩色網格背景畫布 (作為即時取景器與快照來源)
-         */
-        function drawSimPreviewCanvas() {
-            const canvas = DOM.simPreviewCanvas;
-            const ctx = canvas.getContext('2d');
-            const w = canvas.width = window.innerWidth;
-            const h = canvas.height = window.innerHeight;
-
-            // 依據方位角變化色相，方便在 VR 球體中分辨不同方向的照片
-            const yaw = ((AppState.yaw % 360) + 360) % 360;
-            const hue = Math.round(yaw);
-            const gradient = ctx.createLinearGradient(0, 0, w, h);
-            gradient.addColorStop(0, `hsl(${hue}, 55%, 18%)`);
-            gradient.addColorStop(1, `hsl(${(hue + 40) % 360}, 60%, 10%)`);
-            ctx.fillStyle = gradient;
-            ctx.fillRect(0, 0, w, h);
-
-            // 繪製透視網格
-            ctx.strokeStyle = `hsla(${hue}, 80%, 65%, 0.25)`;
-            ctx.lineWidth = 1.5;
-            const gridSize = 48;
-            const offsetX = ((-yaw * 4) % gridSize);
-            const offsetY = ((AppState.pitch * 4) % gridSize);
-
-            ctx.beginPath();
-            for (let x = offsetX; x < w; x += gridSize) {
-                ctx.moveTo(x, 0);
-                ctx.lineTo(x, h);
-            }
-            for (let y = offsetY; y < h; y += gridSize) {
-                ctx.moveTo(0, y);
-                ctx.lineTo(w, y);
-            }
-            ctx.stroke();
-
-            // 在畫面中央繪製方位標記文字 (方便確認貼在球面上的方向)
-            ctx.fillStyle = 'rgba(255,255,255,0.22)';
-            ctx.font = 'bold 42px Inter, Noto Sans TC, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            const dirName = getCompassLabel(yaw);
-            ctx.fillText(`${dirName} ${Math.round(yaw)}°`, w / 2, h / 2 - 110);
-
-            ctx.font = '500 18px Inter, Noto Sans TC, sans-serif';
-            ctx.fillStyle = 'rgba(255,255,255,0.35)';
-            ctx.fillText(`模擬取景畫面 · 仰角 ${Math.round(AppState.pitch)}°`, w / 2, h / 2 - 70);
-        }
-
-        function getCompassLabel(yaw) {
-            const dirs = ['北 N', '東北 NE', '東 E', '東南 SE', '南 S', '西南 SW', '西 W', '西北 NW'];
-            const idx = Math.round(((yaw % 360) + 360) % 360 / 45) % 8;
-            return dirs[idx];
-        }
-
-        /**
-         * 啟動手機相機與陀螺儀權限 (支援 iOS 13+ requestPermission)
-         */
-        async function startCameraAndGyro() {
-            let cameraOk = false;
-            let gyroOk = false;
-
-            // 1. 嘗試請求後置相機
-            if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-                try {
-                    const stream = await navigator.mediaDevices.getUserMedia({
-                        video: { facingMode: { ideal: 'environment' } },
-                        audio: false
-                    });
-                    DOM.video.srcObject = stream;
-                    await DOM.video.play();
-                    DOM.video.classList.remove('hidden');
-                    DOM.simPreviewCanvas.classList.add('hidden');
-                    AppState.cameraReady = true;
-                    cameraOk = true;
-                } catch (err) {
-                    console.warn('相機存取失敗：', err);
-                    showToast('無法開啟相機，自動切換至模擬模式', 'warn');
+            // Web Audio 輕快快門聲
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (AudioCtx) {
+                    const ctx = new AudioCtx();
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(880, ctx.currentTime);
+                    osc.frequency.exponentialRampToValueAtTime(220, ctx.currentTime + 0.08);
+                    gain.gain.setValueAtTime(0.18, ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.09);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start();
+                    osc.stop(ctx.currentTime + 0.1);
                 }
-            } else {
-                showToast('此瀏覽器不支援相機功能，請使用模擬模式', 'warn');
-            }
+            } catch (e) {}
+        }
 
-            // 2. 嘗試請求陀螺儀 (iOS 13+ 需明確呼叫 requestPermission)
+        /**
+         * 更新左上角診斷徽章狀態
+         */
+        function updateDiagnosticsBadge(statusType, text) {
+            const dotMap = {
+                ok: 'w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399] shrink-0',
+                wait: 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0',
+                err: 'w-2.5 h-2.5 rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e] shrink-0'
+            };
+            DOM.diagDot.className = dotMap[statusType] || dotMap.wait;
+            DOM.diagStatus.textContent = text;
+        }
+
+        /**
+         * 【核心修正】首頁按鈕點擊處理：
+         * 必須在 click handler 最開頭【同步第一時間】呼叫 DeviceOrientationEvent.requestPermission()
+         * 絕對不可先 await getUserMedia()，否則 iOS Safari 會判定失去 User Gesture 而直接拒絕陀螺儀。
+         */
+        DOM.btnStartReal.addEventListener('click', function () {
+            State.isSimMode = false;
+
+            // 第一步：同步第一時間呼叫 iOS 陀螺儀授權
+            let gyroPromise = null;
             if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
                 try {
-                    const perm = await DeviceOrientationEvent.requestPermission();
-                    if (perm === 'granted') {
-                        window.addEventListener('deviceorientation', handleDeviceOrientation, true);
-                        AppState.gyroReady = true;
-                        gyroOk = true;
-                    } else {
-                        showToast('未授權陀螺儀，可改用模擬滑桿調整角度', 'warn');
-                    }
+                    gyroPromise = DeviceOrientationEvent.requestPermission();
                 } catch (err) {
-                    console.warn('陀螺儀權限請求失敗：', err);
+                    console.warn('requestPermission 呼叫例外:', err);
+                    State.gyroPermission = 'denied';
+                    updateDiagnosticsBadge('err', '陀螺儀授權失敗');
                 }
             } else if ('DeviceOrientationEvent' in window) {
-                window.addEventListener('deviceorientation', handleDeviceOrientation, true);
-                AppState.gyroReady = true;
-                gyroOk = true;
+                State.gyroPermission = 'granted';
+                attachGyroListener();
+                updateDiagnosticsBadge('wait', '等待感測器訊號');
+            } else {
+                State.gyroPermission = 'unsupported';
+                updateDiagnosticsBadge('err', '裝置不支援陀螺儀');
             }
 
-            if (cameraOk) {
-                AppState.isSimMode = false;
-                DOM.permissionCard.classList.add('hidden');
-                DOM.simControls.classList.add('hidden');
-                DOM.toggleSimBtn.textContent = '切換模擬模式';
-                DOM.statusBadge.textContent = gyroOk ? '相機與陀螺儀已就緒' : '相機已就緒（無陀螺儀）';
-                showToast('已成功啟動相機與感測器！', 'success');
-            } else {
-                enableSimMode();
+            // 處理 iOS Promise 回傳結果
+            if (gyroPromise) {
+                gyroPromise
+                    .then((res) => {
+                        if (res === 'granted') {
+                            State.gyroPermission = 'granted';
+                            attachGyroListener();
+                            updateDiagnosticsBadge('wait', '已授權，等待訊號');
+                            showToast('陀螺儀已授權！轉動手機即可感應', 'success');
+                        } else {
+                            State.gyroPermission = 'denied';
+                            updateDiagnosticsBadge('err', '陀螺儀權限被拒');
+                            showToast('您拒絕了動作與方向權限，請改用模擬模式或重設 Safari 權限', 'error');
+                        }
+                    })
+                    .catch((err) => {
+                        console.warn('gyroPromise 拒絕:', err);
+                        State.gyroPermission = 'denied';
+                        updateDiagnosticsBadge('err', '無法取得陀螺儀');
+                        showToast('iOS 封鎖了陀螺儀請求（請確認網址為 HTTPS）', 'error');
+                    });
             }
+
+            // 第二步：切換介面並請求後置相機
+            enterCaptureScreen();
+            requestCameraStream();
+        });
+
+        /**
+         * 進入電腦模擬模式
+         */
+        DOM.btnStartSim.addEventListener('click', () => {
+            State.isSimMode = true;
+            State.zeroOffset = 0;
+            State.relativeYaw = 0;
+            DOM.simYawSlider.value = 0;
+            DOM.simAngleVal.textContent = '0°';
+            updateDiagnosticsBadge('ok', '模擬模式運作中');
+            DOM.diagAlpha.textContent = '0.0';
+            DOM.diagBeta.textContent = '90.0';
+            DOM.diagGamma.textContent = '0.0';
+            enterCaptureScreen();
+            showToast('已進入模擬模式，拖曳滑桿或按方向鍵 ← → 轉動', 'info');
+        });
+
+        /**
+         * 切換至拍攝模式畫面
+         */
+        function enterCaptureScreen() {
+            State.mode = 'capture';
+            DOM.landingScreen.classList.add('hidden');
+            DOM.vrMode.classList.add('hidden');
+            DOM.captureMode.classList.remove('hidden');
+            DOM.captureMode.classList.add('flex');
+
+            if (State.isSimMode) {
+                DOM.video.classList.add('hidden');
+                DOM.simCanvas.classList.remove('hidden');
+                DOM.simControls.classList.remove('hidden');
+                drawSimLandscape();
+            } else {
+                DOM.simControls.classList.add('hidden');
+                DOM.simCanvas.classList.add('hidden');
+                DOM.video.classList.remove('hidden');
+            }
+            renderCompassAndThumbs();
         }
 
         /**
-         * 處理手機陀螺儀角度更新
+         * 請求後置相機串流
          */
-        function handleDeviceOrientation(event) {
-            if (AppState.isSimMode) return;
-            if (event.alpha === null || event.beta === null) return;
+        async function requestCameraStream() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                showToast('瀏覽器不支援相機，自動切換為模擬畫面', 'warn');
+                fallbackToSimVisual();
+                return;
+            }
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { ideal: 'environment' } },
+                    audio: false
+                });
+                DOM.video.srcObject = stream;
+                await DOM.video.play();
+                State.cameraReady = true;
+                showToast('相機已啟動！轉身對準目標即可自動拍照', 'success');
+            } catch (err) {
+                console.warn('相機啟動失敗:', err);
+                showToast('無法開啟相機，已保留陀螺儀並切換為模擬風景畫面', 'warn');
+                fallbackToSimVisual();
+            }
+        }
 
-            // 方位角 (0 - 360)
-            let yaw = event.alpha;
-            // 將直立手機握持的 beta (約 90°) 轉換為俯仰角 (0°)
-            let pitch = Math.max(-85, Math.min(85, event.beta - 90));
+        function fallbackToSimVisual() {
+            State.cameraReady = false;
+            DOM.video.classList.add('hidden');
+            DOM.simCanvas.classList.remove('hidden');
+            drawSimLandscape();
+        }
 
-            AppState.yaw = yaw;
-            AppState.pitch = pitch;
+        /**
+         * 綁定 deviceorientation 監聽器
+         */
+        let gyroAttached = false;
+        function attachGyroListener() {
+            if (gyroAttached) return;
+            gyroAttached = true;
+            window.addEventListener('deviceorientation', onDeviceOrientation, true);
+        }
 
-            if (AppState.mode === 'capture') {
-                updateHUD();
-            } else if (AppState.mode === 'vr' && AppState.gyroLookEnabled) {
-                vrState.targetLon = -yaw;
+        /**
+         * 處理手機陀螺儀事件
+         */
+        function onDeviceOrientation(e) {
+            if (State.isSimMode) return;
+
+            const hasAlpha = typeof e.alpha === 'number' && !isNaN(e.alpha);
+            const hasCompass = typeof e.webkitCompassHeading === 'number' && !isNaN(e.webkitCompassHeading);
+
+            if (!hasAlpha && !hasCompass) return;
+
+            State.hasGyroSignal = true;
+            // 優先採用 iOS 的 webkitCompassHeading（順時針為正），否則使用 360 - alpha
+            const heading = hasCompass ? e.webkitCompassHeading : normalizeAngle(360 - e.alpha);
+            State.rawAlpha = hasAlpha ? e.alpha : heading;
+            State.rawBeta = typeof e.beta === 'number' ? e.beta : 0;
+            State.rawGamma = typeof e.gamma === 'number' ? e.gamma : 0;
+
+            // 即時更新左上角診斷數值
+            DOM.diagAlpha.textContent = State.rawAlpha.toFixed(1);
+            DOM.diagBeta.textContent = State.rawBeta.toFixed(1);
+            DOM.diagGamma.textContent = State.rawGamma.toFixed(1);
+            updateDiagnosticsBadge('ok', hasCompass ? '陀螺儀+指南針正常' : '陀螺儀訊號正常');
+
+            // 自動鎖定起始 0° 角 (Zeroing)
+            if (State.zeroOffset === null) {
+                State.zeroOffset = heading;
+                showToast('已自動鎖定您目前面對的方向為 0° 起點', 'info');
+            }
+
+            State.relativeYaw = normalizeAngle(heading - State.zeroOffset);
+
+            // 若在 VR 預覽模式且開啟陀螺儀轉頭環顧
+            if (State.mode === 'vr' && State.vrUseGyro) {
+                vrState.targetLon = State.relativeYaw - 90;
+                const pitch = Math.max(-65, Math.min(65, (State.rawBeta - 90)));
                 vrState.targetLat = pitch;
             }
         }
 
         /**
-         * 啟用 / 切換至電腦模擬模式
+         * 重設 0° 起點按鈕
          */
-        function enableSimMode() {
-            AppState.isSimMode = true;
-            DOM.permissionCard.classList.add('hidden');
-            DOM.simControls.classList.remove('hidden');
-            DOM.video.classList.add('hidden');
-            DOM.simPreviewCanvas.classList.remove('hidden');
-            DOM.toggleSimBtn.textContent = '返回相機模式';
-            DOM.statusBadge.textContent = '電腦模擬模式中';
-            updateHUD();
-            showToast('已進入電腦模擬模式，拖曳滑桿即可測試拍照！', 'info');
+        DOM.btnZeroReset.addEventListener('click', () => {
+            if (State.isSimMode) {
+                State.relativeYaw = 0;
+                DOM.simYawSlider.value = 0;
+                DOM.simAngleVal.textContent = '0°';
+                showToast('已將模擬起點重設為 0°', 'info');
+                return;
+            }
+            if (!State.hasGyroSignal) {
+                showToast('尚未收到陀螺儀訊號', 'warn');
+                return;
+            }
+            const currentHeading = normalizeAngle(State.zeroOffset + State.relativeYaw);
+            State.zeroOffset = currentHeading;
+            State.relativeYaw = 0;
+            showToast('已將當前方向重新設為 0° 起點！', 'success');
+        });
+
+        /**
+         * 返回首頁
+         */
+        DOM.btnHomeBack.addEventListener('click', () => {
+            State.mode = 'landing';
+            DOM.captureMode.classList.add('hidden');
+            DOM.captureMode.classList.remove('flex');
+            DOM.vrMode.classList.add('hidden');
+            DOM.landingScreen.classList.remove('hidden');
+        });
+
+        /**
+         * 繪製電腦模擬模式：漸層星空與城市建築剪影
+         */
+        function drawSimLandscape() {
+            const canvas = DOM.simCanvas;
+            const w = canvas.width = window.innerWidth;
+            const h = canvas.height = window.innerHeight;
+            const ctx = canvas.getContext('2d');
+
+            const yaw = State.relativeYaw;
+            // 天空漸層隨方位角微微改變色相
+            const hue = (210 + yaw * 0.4) % 360;
+            const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
+            skyGrad.addColorStop(0, `hsl(${hue}, 65%, 9%)`);
+            skyGrad.addColorStop(0.58, `hsl(${(hue + 20) % 360}, 58%, 22%)`);
+            skyGrad.addColorStop(1, '#09090b');
+            ctx.fillStyle = skyGrad;
+            ctx.fillRect(0, 0, w, h);
+
+            // 繪製 360° 環狀星空（根據 yaw 平移）
+            const pixelsPerDeg = w / 70; // 視野約 70°
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+            for (let i = 0; i < 90; i++) {
+                const starDeg = (i * 4.0) % 360;
+                const diff = shortestAngleDiff(yaw, starDeg);
+                if (Math.abs(diff) < 42) {
+                    const sx = w / 2 + diff * pixelsPerDeg;
+                    const sy = ((i * 73) % (h * 0.52)) + 20;
+                    const r = (i % 3 === 0) ? 2.1 : 1.1;
+                    ctx.globalAlpha = 0.4 + ((i * 17) % 60) / 100;
+                    ctx.beginPath();
+                    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+            ctx.globalAlpha = 1;
+
+            // 月亮在 45° 方位
+            const moonDiff = shortestAngleDiff(yaw, 45);
+            if (Math.abs(moonDiff) < 45) {
+                const mx = w / 2 + moonDiff * pixelsPerDeg;
+                const my = h * 0.24;
+                const glow = ctx.createRadialGradient(mx, my, 10, mx, my, 85);
+                glow.addColorStop(0, 'rgba(224, 242, 254, 0.95)');
+                glow.addColorStop(0.3, 'rgba(56, 189, 248, 0.25)');
+                glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+                ctx.fillStyle = glow;
+                ctx.beginPath();
+                ctx.arc(mx, my, 85, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.fillStyle = '#f0f9ff';
+                ctx.beginPath();
+                ctx.arc(mx, my, 24, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // 繪製 360° 城市建築剪影
+            const horizonY = h * 0.64;
+            for (let b = 0; b < 36; b++) {
+                const bDeg = b * 10;
+                const diff = shortestAngleDiff(yaw, bDeg);
+                if (Math.abs(diff) < 45) {
+                    const bx = w / 2 + diff * pixelsPerDeg;
+                    const bw = 38 + (b % 4) * 14;
+                    const bh = 60 + ((b * 47) % 150);
+                    ctx.fillStyle = b % 2 === 0 ? '#0f172a' : '#111827';
+                    ctx.fillRect(bx - bw / 2, horizonY - bh, bw, h - (horizonY - bh));
+
+                    // 點綴窗燈
+                    ctx.fillStyle = 'rgba(253, 224, 71, 0.55)';
+                    for (let wy = horizonY - bh + 12; wy < horizonY - 12; wy += 16) {
+                        for (let wx = bx - bw / 2 + 8; wx < bx + bw / 2 - 8; wx += 12) {
+                            if (((b * 13 + wy + wx) % 5) === 0) {
+                                ctx.fillRect(wx, wy, 5, 7);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 在地平線上標記 8 個方位文字
+            const labels = ['北 0°', '東北 45°', '東 90°', '東南 135°', '南 180°', '西南 225°', '西 270°', '西北 315°'];
+            TARGET_ANGLES.forEach((deg, idx) => {
+                const diff = shortestAngleDiff(yaw, deg);
+                if (Math.abs(diff) < 40) {
+                    const lx = w / 2 + diff * pixelsPerDeg;
+                    ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
+                    ctx.font = 'bold 14px Inter, Noto Sans TC, sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(labels[idx], lx, horizonY + 26);
+                }
+            });
         }
 
         /**
-         * 拍攝當前畫面並記錄為球面貼片
+         * 取得下一個尚未拍攝的目標方位索引
          */
-        function captureSnapshot() {
-            // 觸發閃光特效
-            DOM.flashOverlay.classList.remove('flash-active');
-            void DOM.flashOverlay.offsetWidth;
-            DOM.flashOverlay.classList.add('flash-active');
+        function getNextTargetIdx() {
+            let bestIdx = -1;
+            let bestAbsDiff = 999;
+            TARGET_ANGLES.forEach((angle, idx) => {
+                if (State.shots[idx] === null) {
+                    const absDiff = Math.abs(shortestAngleDiff(State.relativeYaw, angle));
+                    if (absDiff < bestAbsDiff) {
+                        bestAbsDiff = absDiff;
+                        bestIdx = idx;
+                    }
+                }
+            });
+            return bestIdx;
+        }
 
-            const offCanvas = document.createElement('canvas');
-            const outW = 512;
-            const outH = 384;
-            offCanvas.width = outW;
-            offCanvas.height = outH;
-            const ctx = offCanvas.getContext('2d');
+        /**
+         * 主迴圈：負責更新動態對準環、蓄力自動拍照判定與模擬畫面渲染
+         */
+        function captureLoop(now) {
+            requestAnimationFrame(captureLoop);
+            if (State.mode !== 'capture') return;
 
-            if (!AppState.isSimMode && AppState.cameraReady && DOM.video.videoWidth > 0) {
-                // 置中裁切手機相機畫面
+            if (State.isSimMode || !State.cameraReady) {
+                drawSimLandscape();
+            }
+
+            DOM.hudRelYaw.textContent = `${State.relativeYaw.toFixed(1)}°`;
+
+            const nextIdx = getNextTargetIdx();
+            if (nextIdx === -1) {
+                // 全部 8 張已拍完
+                DOM.hudNextTarget.textContent = '完成';
+                DOM.guideArrow.textContent = '✓';
+                DOM.guideText.textContent = '8 個方位已全部拍完！請點擊進入 3D VR';
+                DOM.holdRing.style.strokeDashoffset = 0;
+                DOM.holdRing.style.stroke = '#34d399';
+                DOM.targetDot.className = 'w-3 h-3 rounded-full bg-emerald-400 shadow-[0_0_12px_#34d399] absolute';
+                return;
+            }
+
+            const targetAngle = TARGET_ANGLES[nextIdx];
+            const diff = shortestAngleDiff(State.relativeYaw, targetAngle);
+            const absDiff = Math.abs(diff);
+
+            DOM.hudNextTarget.textContent = `${targetAngle}°`;
+
+            // 允許誤差 ±4° 內進入蓄力自動拍照
+            const canAutoTrigger = (State.isSimMode || State.hasGyroSignal);
+            if (canAutoTrigger && absDiff <= 4 && (now - State.lastAutoShotTime > 850)) {
+                if (State.holdTargetIdx !== nextIdx) {
+                    State.holdTargetIdx = nextIdx;
+                    State.holdStartTime = now;
+                }
+                const elapsed = now - State.holdStartTime;
+                const progress = Math.min(1, elapsed / State.holdDuration);
+                DOM.holdRing.style.strokeDashoffset = (RING_CIRCUMFERENCE * (1 - progress)).toFixed(1);
+                DOM.holdRing.style.stroke = '#34d399';
+                DOM.targetDot.className = 'w-3 h-3 rounded-full bg-emerald-400 shadow-[0_0_12px_#34d399] absolute';
+                DOM.guideArrow.textContent = '●';
+                DOM.guideText.textContent = `已鎖定 ${targetAngle}°，保持穩定自動拍攝...`;
+
+                if (progress >= 1) {
+                    State.lastAutoShotTime = now;
+                    State.holdTargetIdx = null;
+                    takeSnapshot(nextIdx);
+                }
+            } else {
+                // 重置蓄力
+                State.holdTargetIdx = null;
+                DOM.holdRing.style.strokeDashoffset = RING_CIRCUMFERENCE.toFixed(1);
+                DOM.holdRing.style.stroke = '#38bdf8';
+                DOM.targetDot.className = 'w-2.5 h-2.5 rounded-full bg-sky-400 shadow-[0_0_10px_#38bdf8] absolute';
+                DOM.guideArrow.textContent = diff > 0 ? '↻' : '↺';
+                DOM.guideText.textContent = `請往${diff > 0 ? '右' : '左'}轉 ${absDiff.toFixed(0)}° 對準 ${targetAngle}°`;
+            }
+        }
+
+        /**
+         * 擷取當前畫面並存入指定方位索引
+         */
+        function takeSnapshot(targetIdx) {
+            playShutterFeedback();
+
+            const outW = 640;
+            const outH = 480;
+            const off = document.createElement('canvas');
+            off.width = outW;
+            off.height = outH;
+            const ctx = off.getContext('2d');
+
+            if (!State.isSimMode && State.cameraReady && DOM.video.videoWidth > 0) {
                 const vw = DOM.video.videoWidth;
                 const vh = DOM.video.videoHeight;
                 const aspect = outW / outH;
@@ -528,217 +865,237 @@
                 }
                 ctx.drawImage(DOM.video, sx, sy, sw, sh, 0, 0, outW, outH);
             } else {
-                // 模擬模式：產生清晰的彩色標籤快照
-                const yaw = ((AppState.yaw % 360) + 360) % 360;
-                const hue = Math.round(yaw);
-                const grad = ctx.createLinearGradient(0, 0, outW, outH);
-                grad.addColorStop(0, `hsl(${hue}, 65%, 35%)`);
-                grad.addColorStop(1, `hsl(${(hue + 50) % 360}, 70%, 20%)`);
-                ctx.fillStyle = grad;
-                ctx.fillRect(0, 0, outW, outH);
-
-                // 繪製邊框與網格
-                ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-                ctx.lineWidth = 4;
-                ctx.strokeRect(6, 6, outW - 12, outH - 12);
-
-                ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-                ctx.lineWidth = 1;
-                for (let x = 64; x < outW; x += 64) {
-                    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, outH); ctx.stroke();
-                }
-                for (let y = 64; y < outH; y += 64) {
-                    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(outW, y); ctx.stroke();
-                }
-
-                // 寫入角度與方位文字
-                ctx.fillStyle = '#ffffff';
-                ctx.font = 'bold 54px Inter, Noto Sans TC, sans-serif';
+                ctx.drawImage(DOM.simCanvas, 0, 0, DOM.simCanvas.width, DOM.simCanvas.height, 0, 0, outW, outH);
+                // 模擬模式浮水印
+                ctx.fillStyle = 'rgba(255,255,255,0.22)';
+                ctx.font = 'bold 28px Inter, Noto Sans TC, sans-serif';
                 ctx.textAlign = 'center';
-                ctx.textBaseline = 'middle';
-                ctx.fillText(`${getCompassLabel(yaw)}`, outW / 2, outH / 2 - 24);
-                ctx.font = 'bold 28px monospace';
-                ctx.fillStyle = '#e0f2fe';
-                ctx.fillText(`Yaw ${Math.round(yaw)}° · Pitch ${Math.round(AppState.pitch)}°`, outW / 2, outH / 2 + 36);
+                ctx.fillText(`方位 ${TARGET_ANGLES[targetIdx]}°`, outW / 2, outH - 28);
             }
 
-            const dataUrl = offCanvas.toDataURL('image/jpeg', 0.82);
-            const currentYaw = ((AppState.yaw % 360) + 360) % 360;
-            const currentPitch = AppState.pitch;
+            State.shots[targetIdx] = off.toDataURL('image/jpeg', 0.85);
+            renderCompassAndThumbs();
 
-            AppState.capturedPatches.push({
-                id: Date.now(),
-                yaw: currentYaw,
-                pitch: currentPitch,
-                dataUrl: dataUrl
-            });
-
-            // 檢查最接近哪個 8 方位圓點 (±22.5° 內視為命中)
-            AppState.compassTargets.forEach((target, idx) => {
-                let diff = Math.abs(currentYaw - target);
-                if (diff > 180) diff = 360 - diff;
-                if (diff <= 22.5) {
-                    AppState.capturedAnglesSet.add(idx);
-                }
-            });
-
-            // 更新縮圖與計數
-            DOM.shotCount.textContent = AppState.capturedPatches.length;
-            DOM.lastThumb.innerHTML = `<img src="${dataUrl}" class="w-full h-full object-cover" alt="最後拍攝縮圖">`;
-            renderCompassDots();
-            showToast(`已拍下第 ${AppState.capturedPatches.length} 張貼片（${Math.round(currentYaw)}°）`, 'success');
+            const doneCount = State.shots.filter(Boolean).length;
+            showToast(`已拍攝 ${TARGET_ANGLES[targetIdx]}°（進度 ${doneCount}/8）`, 'success');
         }
 
         /**
-         * 清除所有拍攝照片
+         * 手動拍照：自動存入最接近當前角度的方位（優先未拍過的）
          */
-        function clearAllPatches() {
-            AppState.capturedPatches = [];
-            AppState.capturedAnglesSet.clear();
-            DOM.shotCount.textContent = '0';
-            DOM.lastThumb.innerHTML = '無照片';
-            renderCompassDots();
-            showToast('已清除所有照片，可以重新拍攝', 'info');
+        DOM.btnManualCapture.addEventListener('click', () => {
+            let nextIdx = getNextTargetIdx();
+            if (nextIdx === -1) {
+                // 若 8 張全滿，覆蓋最接近的方位
+                let bestIdx = 0;
+                let bestDiff = 999;
+                TARGET_ANGLES.forEach((a, i) => {
+                    const d = Math.abs(shortestAngleDiff(State.relativeYaw, a));
+                    if (d < bestDiff) { bestDiff = d; bestIdx = i; }
+                });
+                nextIdx = bestIdx;
+            }
+            takeSnapshot(nextIdx);
+        });
+
+        /**
+         * 清除所有照片重拍
+         */
+        DOM.btnClearShots.addEventListener('click', () => {
+            State.shots = new Array(8).fill(null);
+            renderCompassAndThumbs();
+            showToast('已清除所有照片，可重新拍攝', 'info');
+        });
+
+        /**
+         * 渲染 8 方位進度圓點與下方縮圖列
+         */
+        function renderCompassAndThumbs() {
+            DOM.compassDots.innerHTML = '';
+            DOM.thumbStrip.innerHTML = '';
+            let doneCount = 0;
+
+            TARGET_ANGLES.forEach((deg, idx) => {
+                const shot = State.shots[idx];
+                if (shot) doneCount++;
+
+                // 1. 進度圓點
+                const dot = document.createElement('div');
+                dot.className = 'flex flex-col items-center gap-0.5';
+                dot.innerHTML = `
+                    <div class="w-3 h-3 rounded-full border transition-all duration-300 ${
+                        shot ? 'bg-emerald-400 border-emerald-200 shadow-[0_0_8px_#34d399]' : 'bg-zinc-800 border-zinc-500'
+                    }"></div>
+                    <span class="text-[9px] font-mono ${shot ? 'text-emerald-300' : 'text-zinc-500'}">${deg}°</span>
+                `;
+                DOM.compassDots.appendChild(dot);
+
+                // 2. 下方縮圖格位
+                const thumb = document.createElement('div');
+                thumb.className = `relative shrink-0 w-14 h-11 rounded-xl overflow-hidden border transition ${
+                    shot ? 'border-emerald-400/70 shadow-md' : 'border-white/15 bg-zinc-900/70'
+                }`;
+                if (shot) {
+                    thumb.innerHTML = `
+                        <img src="${shot}" class="w-full h-full object-cover" alt="${deg}°">
+                        <span class="absolute bottom-0 inset-x-0 text-[9px] font-mono text-center bg-black/65 text-emerald-200">${deg}°</span>
+                    `;
+                } else {
+                    thumb.innerHTML = `
+                        <div class="w-full h-full flex items-center justify-center text-[10px] font-mono text-zinc-500">${deg}°</div>
+                    `;
+                }
+                DOM.thumbStrip.appendChild(thumb);
+            });
+
+            // 高亮「進入 3D VR 預覽」按鈕
+            if (doneCount === 8) {
+                DOM.btnEnterVr.className = 'px-3.5 py-2.5 rounded-2xl text-xs font-bold flex flex-col items-center gap-0.5 min-w-[96px] transition bg-gradient-to-tr from-emerald-500 to-teal-300 text-slate-950 shadow-lg shadow-emerald-500/35 animate-pulse';
+                DOM.vrBtnLabel.textContent = '進入 3D VR ★';
+            } else if (doneCount > 0) {
+                DOM.btnEnterVr.className = 'px-3.5 py-2.5 rounded-2xl text-xs font-bold flex flex-col items-center gap-0.5 min-w-[96px] transition bg-emerald-500/85 hover:bg-emerald-400 text-slate-950 shadow-md';
+                DOM.vrBtnLabel.textContent = `預覽 VR (${doneCount}/8)`;
+            } else {
+                DOM.btnEnterVr.className = 'px-3.5 py-2.5 rounded-2xl text-xs font-bold flex flex-col items-center gap-0.5 min-w-[96px] transition bg-zinc-800/90 text-zinc-400 border border-white/15';
+                DOM.vrBtnLabel.textContent = '進入 3D VR';
+            }
         }
 
-        // ==========================================
-        // Three.js VR 球面預覽引擎
-        // ==========================================
+        // 模擬模式滑桿與鍵盤方向鍵
+        DOM.simYawSlider.addEventListener('input', (e) => {
+            State.relativeYaw = parseFloat(e.target.value);
+            DOM.simAngleVal.textContent = `${Math.round(State.relativeYaw)}°`;
+            DOM.diagAlpha.textContent = State.relativeYaw.toFixed(1);
+        });
+
+        window.addEventListener('keydown', (e) => {
+            if (State.mode !== 'capture' || !State.isSimMode) return;
+            if (e.key === 'ArrowRight') {
+                State.relativeYaw = normalizeAngle(State.relativeYaw + 5);
+                DOM.simYawSlider.value = Math.round(State.relativeYaw);
+                DOM.simAngleVal.textContent = `${Math.round(State.relativeYaw)}°`;
+                DOM.diagAlpha.textContent = State.relativeYaw.toFixed(1);
+            } else if (e.key === 'ArrowLeft') {
+                State.relativeYaw = normalizeAngle(State.relativeYaw - 5);
+                DOM.simYawSlider.value = Math.round(State.relativeYaw);
+                DOM.simAngleVal.textContent = `${Math.round(State.relativeYaw)}°`;
+                DOM.diagAlpha.textContent = State.relativeYaw.toFixed(1);
+            }
+        });
+
+        // ============================================================
+        // 4. Three.js 3D 球體全景渲染引擎
+        // ============================================================
         const vrState = {
-            initialized: false,
+            init: false,
             scene: null,
             camera: null,
             renderer: null,
             patchGroup: null,
             isDragging: false,
-            onPointerDownX: 0,
-            onPointerDownY: 0,
-            onPointerDownLon: 0,
-            onPointerDownLat: 0,
+            startX: 0,
+            startY: 0,
+            startLon: 0,
+            startLat: 0,
             lon: 0,
             lat: 0,
             targetLon: 0,
             targetLat: 0
         };
 
-        /**
-         * 初始化 Three.js 場景與內翻參考球體
-         */
         function initThreeVR() {
-            if (vrState.initialized) return;
-
-            const container = DOM.threeContainer;
-            const width = container.clientWidth || window.innerWidth;
-            const height = container.clientHeight || window.innerHeight;
+            if (vrState.init) return;
+            const w = window.innerWidth;
+            const h = window.innerHeight;
 
             vrState.scene = new THREE.Scene();
-            vrState.camera = new THREE.PerspectiveCamera(75, width / height, 1, 1100);
+            vrState.camera = new THREE.PerspectiveCamera(75, w / h, 1, 1200);
             vrState.camera.position.set(0, 0, 0);
 
-            vrState.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+            vrState.renderer = new THREE.WebGLRenderer({ antialias: true });
             vrState.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-            vrState.renderer.setSize(width, height);
-            container.appendChild(vrState.renderer.domElement);
+            vrState.renderer.setSize(w, h);
+            DOM.threeContainer.appendChild(vrState.renderer.domElement);
 
-            // 1. 內翻的深色參考網格球體，提供空間定位感
-            const bgGeo = new THREE.SphereGeometry(500, 32, 24);
-            bgGeo.scale(-1, 1, 1);
-            const bgMat = new THREE.MeshBasicMaterial({
+            // 背景參考內翻球體（BackSide 內壁網格）
+            const skyGeo = new THREE.SphereGeometry(500, 32, 24);
+            const skyMat = new THREE.MeshBasicMaterial({
                 color: 0x1e293b,
                 wireframe: true,
+                side: THREE.BackSide,
                 transparent: true,
                 opacity: 0.35
             });
-            const bgSphere = new THREE.Mesh(bgGeo, bgMat);
-            vrState.scene.add(bgSphere);
+            vrState.scene.add(new THREE.Mesh(skyGeo, skyMat));
 
-            // 2. 放置照片貼片的群組
             vrState.patchGroup = new THREE.Group();
             vrState.scene.add(vrState.patchGroup);
 
-            // 綁定滑鼠 / 觸控拖曳環顧事件
-            const domEl = vrState.renderer.domElement;
-            domEl.addEventListener('pointerdown', onVRPointerDown);
-            window.addEventListener('pointermove', onVRPointerMove);
-            window.addEventListener('pointerup', onVRPointerUp);
+            // 綁定滑鼠 / 手指拖曳
+            const dom = vrState.renderer.domElement;
+            dom.addEventListener('pointerdown', (e) => {
+                if (State.vrUseGyro) return;
+                vrState.isDragging = true;
+                vrState.startX = e.clientX;
+                vrState.startY = e.clientY;
+                vrState.startLon = vrState.targetLon;
+                vrState.startLat = vrState.targetLat;
+            });
+            window.addEventListener('pointermove', (e) => {
+                if (!vrState.isDragging || State.mode !== 'vr') return;
+                vrState.targetLon = (vrState.startX - e.clientX) * 0.2 + vrState.startLon;
+                vrState.targetLat = (e.clientY - vrState.startY) * 0.2 + vrState.startLat;
+                vrState.targetLat = Math.max(-75, Math.min(75, vrState.targetLat));
+            });
+            window.addEventListener('pointerup', () => { vrState.isDragging = false; });
             window.addEventListener('resize', onVRResize);
 
-            vrState.initialized = true;
+            vrState.init = true;
             animateVR();
         }
 
         /**
-         * 將所有拍攝的照片轉換為 Curved Spherical Patch 並貼在 VR 球體內壁
+         * 將 8 張拍攝照片貼上 3D 球體內壁（每 45° 一塊）
          */
-        function rebuildVRPatches() {
-            if (!vrState.patchGroup) return;
-
-            // 清除舊的貼片並釋放記憶體
+        function rebuildVRSphere() {
             while (vrState.patchGroup.children.length > 0) {
-                const mesh = vrState.patchGroup.children[0];
-                if (mesh.geometry) mesh.geometry.dispose();
-                if (mesh.material) {
-                    if (mesh.material.map) mesh.material.map.dispose();
-                    mesh.material.dispose();
+                const m = vrState.patchGroup.children[0];
+                if (m.geometry) m.geometry.dispose();
+                if (m.material) {
+                    if (m.material.map) m.material.map.dispose();
+                    m.material.dispose();
                 }
-                vrState.patchGroup.remove(mesh);
+                vrState.patchGroup.remove(m);
             }
 
-            const textureLoader = new THREE.TextureLoader();
-            const radius = 480; // 略小於背景參考球體 500
-            const patchHorizontalRad = THREE.MathUtils.degToRad(56); // 單張水平涵蓋視角約 56°
-            const patchVerticalRad = THREE.MathUtils.degToRad(42);   // 單張垂直涵蓋視角約 42°
+            const loader = new THREE.TextureLoader();
+            const radius = 480;
+            const phiLength = THREE.MathUtils.degToRad(46); // 略寬於 45° 減少接縫黑邊
+            const thetaLength = THREE.MathUtils.degToRad(62);
+            const thetaStart = (Math.PI - thetaLength) / 2;
+            let count = 0;
 
-            AppState.capturedPatches.forEach((patch) => {
-                const texture = textureLoader.load(patch.dataUrl);
-                // 建立一塊局部球面幾何 (Centered around thetaStart/phiStart)
-                const phiStart = -patchHorizontalRad / 2;
-                const thetaStart = (Math.PI / 2) - (patchVerticalRad / 2);
-
+            State.shots.forEach((dataUrl, idx) => {
+                if (!dataUrl) return;
+                count++;
+                const tex = loader.load(dataUrl);
+                // 利用 SphereGeometry 與 BackSide 渲染內壁環景
                 const geo = new THREE.SphereGeometry(
-                    radius, 16, 12,
-                    phiStart, patchHorizontalRad,
-                    thetaStart, patchVerticalRad
+                    radius, 18, 12,
+                    -phiLength / 2, phiLength,
+                    thetaStart, thetaLength
                 );
-                // 水平翻轉讓貼圖從球體內部看是正向的
-                geo.scale(-1, 1, 1);
-
                 const mat = new THREE.MeshBasicMaterial({
-                    map: texture,
-                    side: THREE.FrontSide
+                    map: tex,
+                    side: THREE.BackSide
                 });
-
                 const mesh = new THREE.Mesh(geo, mat);
-
-                // 依據記錄的 Yaw 與 Pitch 旋轉到對應方位
-                // Three.js Y-axis 為方位角，X-axis 為俯仰角
-                mesh.rotation.order = 'YXZ';
-                mesh.rotation.y = THREE.MathUtils.degToRad(-patch.yaw + 90);
-                mesh.rotation.x = THREE.MathUtils.degToRad(patch.pitch);
-
+                // 依照方位角旋轉 (每 45° 一張)
+                mesh.rotation.y = THREE.MathUtils.degToRad(-TARGET_ANGLES[idx] + 90);
                 vrState.patchGroup.add(mesh);
             });
 
-            DOM.vrPatchCount.textContent = AppState.capturedPatches.length;
-        }
-
-        function onVRPointerDown(e) {
-            vrState.isDragging = true;
-            vrState.onPointerDownX = e.clientX;
-            vrState.onPointerDownY = e.clientY;
-            vrState.onPointerDownLon = vrState.targetLon;
-            vrState.onPointerDownLat = vrState.targetLat;
-        }
-
-        function onVRPointerMove(e) {
-            if (!vrState.isDragging || AppState.mode !== 'vr') return;
-            vrState.targetLon = (vrState.onPointerDownX - e.clientX) * 0.18 + vrState.onPointerDownLon;
-            vrState.targetLat = (e.clientY - vrState.onPointerDownY) * 0.18 + vrState.onPointerDownLat;
-            vrState.targetLat = Math.max(-85, Math.min(85, vrState.targetLat));
-        }
-
-        function onVRPointerUp() {
-            vrState.isDragging = false;
+            DOM.vrShotCount.textContent = count;
         }
 
         function onVRResize() {
@@ -752,97 +1109,105 @@
 
         function animateVR() {
             requestAnimationFrame(animateVR);
-            if (AppState.mode !== 'vr') return;
+            if (State.mode !== 'vr') return;
 
-            // 平滑阻尼插值
-            vrState.lon += (vrState.targetLon - vrState.lon) * 0.12;
-            vrState.lat += (vrState.targetLat - vrState.lat) * 0.12;
+            vrState.lon += (vrState.targetLon - vrState.lon) * 0.14;
+            vrState.lat += (vrState.targetLat - vrState.lat) * 0.14;
 
             const phi = THREE.MathUtils.degToRad(90 - vrState.lat);
             const theta = THREE.MathUtils.degToRad(vrState.lon);
 
-            const target = new THREE.Vector3();
-            target.x = 500 * Math.sin(phi) * Math.cos(theta);
-            target.y = 500 * Math.cos(phi);
-            target.z = 500 * Math.sin(phi) * Math.sin(theta);
-
+            const target = new THREE.Vector3(
+                500 * Math.sin(phi) * Math.cos(theta),
+                500 * Math.cos(phi),
+                500 * Math.sin(phi) * Math.sin(theta)
+            );
             vrState.camera.lookAt(target);
             vrState.renderer.render(vrState.scene, vrState.camera);
         }
 
-        // ==========================================
-        // 事件監聽器綁定
-        // ==========================================
-        DOM.startSensorsBtn.addEventListener('click', startCameraAndGyro);
-        DOM.useSimCardBtn.addEventListener('click', enableSimMode);
-        DOM.toggleSimBtn.addEventListener('click', () => {
-            if (AppState.isSimMode) {
-                startCameraAndGyro();
-            } else {
-                enableSimMode();
-            }
-        });
-        DOM.clearBtn.addEventListener('click', clearAllPatches);
-        DOM.captureBtn.addEventListener('click', captureSnapshot);
-
-        // 模擬滑桿事件
-        DOM.simYawSlider.addEventListener('input', (e) => {
-            AppState.yaw = parseFloat(e.target.value);
-            DOM.simYawLabel.textContent = `${Math.round(AppState.yaw)}°`;
-            updateHUD();
-        });
-        DOM.simPitchSlider.addEventListener('input', (e) => {
-            AppState.pitch = parseFloat(e.target.value);
-            DOM.simPitchLabel.textContent = `${Math.round(AppState.pitch)}°`;
-            updateHUD();
-        });
-        DOM.simNextAngleBtn.addEventListener('click', () => {
-            AppState.yaw = (Math.round(AppState.yaw / 45) * 45 + 45) % 360;
-            DOM.simYawSlider.value = AppState.yaw;
-            DOM.simYawLabel.textContent = `${AppState.yaw}°`;
-            updateHUD();
-        });
-
-        // 切換至 VR 預覽模式
-        DOM.enterVrBtn.addEventListener('click', () => {
-            if (AppState.capturedPatches.length === 0) {
-                showToast('請先至少拍攝一張照片，再進入 VR 預覽！', 'warn');
+        // 進入 VR 預覽
+        DOM.btnEnterVr.addEventListener('click', () => {
+            if (!State.shots.some(Boolean)) {
+                showToast('請至少先拍攝 1 張照片再進入 VR 預覽！', 'warn');
                 return;
             }
-            AppState.mode = 'vr';
+            State.mode = 'vr';
             DOM.captureMode.classList.add('hidden');
+            DOM.captureMode.classList.remove('flex');
             DOM.vrMode.classList.remove('hidden');
             initThreeVR();
-            rebuildVRPatches();
+            rebuildVRSphere();
             onVRResize();
-            showToast('已進入 VR 預覽！用手指或滑鼠拖曳即可環顧四周', 'info');
+            showToast('已進入 3D 球體預覽！拖曳畫面即可環顧', 'info');
         });
 
-        // 返回拍攝模式繼續補拍
-        DOM.backToCaptureBtn.addEventListener('click', () => {
-            AppState.mode = 'capture';
+        // 返回拍攝
+        DOM.btnBackCapture.addEventListener('click', () => {
+            State.mode = 'capture';
             DOM.vrMode.classList.add('hidden');
             DOM.captureMode.classList.remove('hidden');
+            DOM.captureMode.classList.add('flex');
         });
 
-        // 切換 VR 預覽模式的陀螺儀連動
-        DOM.toggleGyroLookBtn.addEventListener('click', () => {
-            if (!AppState.gyroReady) {
-                showToast('尚未取得陀螺儀權限，請繼續使用拖曳環顧', 'warn');
+        // 切換 VR 控制模式：陀螺儀轉頭 vs 手指/滑鼠拖曳
+        DOM.btnToggleVrControl.addEventListener('click', () => {
+            if (!State.vrUseGyro && !State.hasGyroSignal) {
+                showToast('目前無陀螺儀訊號，請繼續使用手指 / 滑鼠拖曳', 'warn');
                 return;
             }
-            AppState.gyroLookEnabled = !AppState.gyroLookEnabled;
-            DOM.gyroDot.className = `w-2 h-2 rounded-full ${AppState.gyroLookEnabled ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-zinc-500'}`;
-            showToast(AppState.gyroLookEnabled ? '已開啟陀螺儀連動視角' : '已關閉陀螺儀連動，改回拖曳控制', 'info');
+            State.vrUseGyro = !State.vrUseGyro;
+            DOM.vrCtrlDot.className = `w-2 h-2 rounded-full ${State.vrUseGyro ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-zinc-400'}`;
+            DOM.vrCtrlText.textContent = State.vrUseGyro ? '陀螺儀轉頭環顧' : '手指 / 滑鼠拖曳';
+            showToast(State.vrUseGyro ? '已切換為陀螺儀轉頭環顧' : '已切換為手指 / 滑鼠拖曳', 'info');
         });
 
-        // 初始化頁面
-        window.addEventListener('load', () => {
-            renderCompassDots();
-            updateHUD();
+        // 匯出簡易全景圖（Canvas 水平拼接 8 張照片下載為 PNG）
+        DOM.btnExportPano.addEventListener('click', async () => {
+            const tileW = 400;
+            const tileH = 300;
+            const canvas = document.createElement('canvas');
+            canvas.width = tileW * 8;
+            canvas.height = tileH;
+            const ctx = canvas.getContext('2d');
+
+            ctx.fillStyle = '#09090b';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            const loadImg = (src) => new Promise((resolve) => {
+                if (!src) return resolve(null);
+                const img = new Image();
+                img.onload = () => resolve(img);
+                img.onerror = () => resolve(null);
+                img.src = src;
+            });
+
+            showToast('正在拼接全景圖，請稍候...', 'info');
+            for (let i = 0; i < 8; i++) {
+                const img = await loadImg(State.shots[i]);
+                if (img) {
+                    ctx.drawImage(img, i * tileW, 0, tileW, tileH);
+                } else {
+                    ctx.fillStyle = '#18181b';
+                    ctx.fillRect(i * tileW, 0, tileW, tileH);
+                    ctx.fillStyle = '#52525b';
+                    ctx.font = 'bold 20px monospace';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(`未拍攝 ${TARGET_ANGLES[i]}°`, i * tileW + tileW / 2, tileH / 2);
+                }
+            }
+
+            const link = document.createElement('a');
+            link.download = `vr-panorama-${Date.now()}.png`;
+            link.href = canvas.toDataURL('image/png');
+            link.click();
+            showToast('已開始下載全景圖 PNG！', 'success');
         });
-        window.addEventListener('resize', () => {
-            if (AppState.isSimMode) drawSimPreviewCanvas();
+
+        // 啟動主動畫迴圈
+        window.addEventListener('load', () => {
+            renderCompassAndThumbs();
+            requestAnimationFrame(captureLoop);
         });
     </script>
 </body>
